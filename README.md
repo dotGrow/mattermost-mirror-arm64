@@ -11,7 +11,7 @@ Mattermost does not provide official ARM64 container images. This repository bri
 
 ## What It Does
 
-1. Checks the latest release from `mattermost/mattermost` once per day.
+1. Checks the latest release from `mattermost/mattermost` every 6 hours.
 2. For each edition (enterprise and team), resolves the matching ARM64 release package.
 3. Skips work if that release tag already exists in Docker Hub.
 4. Builds and publishes ARM64 images when a new release appears.
@@ -20,11 +20,10 @@ Published tags:
 
 - `latest`
 - `<version>`
-- `<version>-arm64`
 
 ## Schedule
 
-- Runs daily via GitHub Actions.
+- Runs every 6 hours via GitHub Actions.
 - Can also be triggered manually with `workflow_dispatch`.
 
 ## Workflow

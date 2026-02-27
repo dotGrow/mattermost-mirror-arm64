@@ -17,16 +17,15 @@ concurrency:
 
 jobs:
   build:
+    name: build (${{ matrix.edition }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - edition: enterprise
-            package_name: enterprise
             target_image: dotgrow/mattermost-enterprise-edition-arm64
           - edition: team
-            package_name: team
             target_image: dotgrow/mattermost-team-edition-arm64
 
     steps:
@@ -61,10 +60,10 @@ jobs:
 
           version="${{ steps.release.outputs.version }}"
           candidates=(
-            "https://releases.mattermost.com/${version}/mattermost-${{ matrix.package_name }}-${version}-linux-arm64.tar.gz"
-            "https://releases.mattermost.com/${version}/mattermost-${{ matrix.package_name }}-${version}-linux-arm64"
-            "https://releases.mattermost.com/${version}/mattermost-${{ matrix.package_name }}-${version}-linux-aarch64.tar.gz"
-            "https://releases.mattermost.com/${version}/mattermost-${{ matrix.package_name }}-${version}-linux-aarch64"
+            "https://releases.mattermost.com/${version}/mattermost-${{ matrix.edition }}-${version}-linux-arm64.tar.gz"
+            "https://releases.mattermost.com/${version}/mattermost-${{ matrix.edition }}-${version}-linux-arm64"
+            "https://releases.mattermost.com/${version}/mattermost-${{ matrix.edition }}-${version}-linux-aarch64.tar.gz"
+            "https://releases.mattermost.com/${version}/mattermost-${{ matrix.edition }}-${version}-linux-aarch64"
           )
 
           final_url=""
@@ -162,7 +161,6 @@ jobs:
           tags: |
             ${{ matrix.target_image }}:latest
             ${{ matrix.target_image }}:${{ steps.release.outputs.version }}
-            ${{ matrix.target_image }}:${{ steps.release.outputs.version }}-arm64
           labels: |
             org.opencontainers.image.vendor=dotgrow
             org.opencontainers.image.version=${{ steps.release.outputs.version }}
