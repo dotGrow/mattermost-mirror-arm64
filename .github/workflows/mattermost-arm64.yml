@@ -1,0 +1,174 @@
+name: Build and Push Mattermost ARM64 Images
+
+on:
+  schedule:
+    - cron: "15 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build and push even if latest tag is already up-to-date"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: mattermost-arm64-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: enterprise
+            package_name: enterprise
+            target_image: dotgrow/mattermost-enterprise-edition-arm64
+          - edition: team
+            package_name: team
+            target_image: dotgrow/mattermost-team-edition-arm64
+
+    steps:
+      - name: Resolve latest Mattermost release
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          release_json="$(curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/mattermost/mattermost/releases/latest")"
+
+          tag_name="$(jq -r '.tag_name' <<< "${release_json}")"
+          if [[ -z "${tag_name}" || "${tag_name}" == "null" ]]; then
+            echo "Could not resolve latest release tag from mattermost/mattermost"
+            exit 1
+          fi
+
+          version="${tag_name#v}"
+          echo "tag_name=${tag_name}" >> "${GITHUB_OUTPUT}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Resolve release package URL
+        id: pkg
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          version="${{ steps.release.outputs.version }}"
+          candidates=(
+            "https://releases.mattermost.com/${version}/mattermost-${{ matrix.package_name }}-${version}-linux-arm64.tar.gz"
+            "https://releases.mattermost.com/${version}/mattermost-${{ matrix.package_name }}-${version}-linux-arm64"
+            "https://releases.mattermost.com/${version}/mattermost-${{ matrix.package_name }}-${version}-linux-aarch64.tar.gz"
+            "https://releases.mattermost.com/${version}/mattermost-${{ matrix.package_name }}-${version}-linux-aarch64"
+          )
+
+          final_url=""
+          for candidate in "${candidates[@]}"; do
+            if curl -fsSLI "${candidate}" >/dev/null 2>&1; then
+              final_url="${candidate}"
+              break
+            fi
+          done
+
+          if [[ -z "${final_url}" ]]; then
+            echo "Could not resolve package URL for ${{ matrix.edition }} ${version}"
+            exit 1
+          fi
+
+          echo "package_url=${final_url}" >> "${GITHUB_OUTPUT}"
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Check if release tag already exists in Docker Hub
+        id: existing
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          exists=false
+          if docker manifest inspect "${{ matrix.target_image }}:${{ steps.release.outputs.version }}" >/dev/null 2>&1; then
+            exists=true
+          fi
+
+          echo "exists=${exists}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build decision
+        id: decision
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          should_build=true
+          reason="new version detected"
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.force }}" == "true" ]]; then
+            should_build=true
+            reason="forced build"
+          elif [[ "${{ steps.existing.outputs.exists }}" == "true" ]]; then
+            should_build=false
+            reason="release already published in Docker Hub"
+          fi
+
+          echo "should_build=${should_build}" >> "${GITHUB_OUTPUT}"
+          echo "reason=${reason}" >> "${GITHUB_OUTPUT}"
+
+      - name: Log decision
+        run: |
+          echo "edition=${{ matrix.edition }}"
+          echo "upstream_tag=${{ steps.release.outputs.tag_name }}"
+          echo "resolved_version=${{ steps.release.outputs.version }}"
+          echo "image_tag_exists=${{ steps.existing.outputs.exists }}"
+          echo "should_build=${{ steps.decision.outputs.should_build }}"
+          echo "reason=${{ steps.decision.outputs.reason }}"
+
+      - name: Checkout Mattermost source
+        if: steps.decision.outputs.should_build == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: mattermost/mattermost
+          ref: ${{ steps.release.outputs.tag_name }}
+          path: mattermost-src
+          sparse-checkout: |
+            server/build
+          sparse-checkout-cone-mode: false
+
+      - name: Set up QEMU
+        if: steps.decision.outputs.should_build == 'true'
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        if: steps.decision.outputs.should_build == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push ARM64 image
+        if: steps.decision.outputs.should_build == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./mattermost-src/server/build
+          file: ./mattermost-src/server/build/Dockerfile
+          platforms: linux/arm64
+          push: true
+          build-args: |
+            MM_PACKAGE=${{ steps.pkg.outputs.package_url }}
+          tags: |
+            ${{ matrix.target_image }}:latest
+            ${{ matrix.target_image }}:${{ steps.release.outputs.version }}
+            ${{ matrix.target_image }}:${{ steps.release.outputs.version }}-arm64
+          labels: |
+            org.opencontainers.image.vendor=dotgrow
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Mattermost ${{ matrix.edition }} edition arm64 image
+            io.dotgrow.mattermost.edition=${{ matrix.edition }}
+            io.dotgrow.mattermost.package_url=${{ steps.pkg.outputs.package_url }}
+          cache-from: type=gha,scope=mattermost-${{ matrix.edition }}
+          cache-to: type=gha,mode=max,scope=mattermost-${{ matrix.edition }}
